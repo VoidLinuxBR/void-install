@@ -4,7 +4,7 @@
 #
 #  void-install
 #  Created: 2022/12/24
-#  Updated: seg 16 nov 2026 20:03:27 -04
+#  Updated: ter 17 nov 2026 23:58:39 -04
 #
 #  Copyright (c) 2022-2026, Vilmar Catafesta <vcatafesta@gmail.com>
 #  All rights reserved.
@@ -52,7 +52,7 @@ shopt -s extglob
 
 #system
 readonly APP="${0##*/}"
-readonly _VERSION_='3.11.16-20261116'
+readonly _VERSION_='3.11.17-20261117'
 declare -g DEPENDENCIES=(dialog rsync awk tar sed cat grep sort tr
 	chroot blkid fdisk parted lsblk curl xz tee
 	mkfs.vfat mkfs.xfs mkfs.ntfs mkfs.jfs mkfs.btrfs mkfs.f2fs mkfs.nilfs2
@@ -110,6 +110,7 @@ declare LDM=true
 declare LAUTO=true
 declare LMKPARTED=false
 declare LMKPARTED_DEVICE=''
+declare LMKPARTED_AGORA=false
 declare LUPDATELOCAL=false
 declare LHAS_INTERNET=false
 declare LREPO_ONLINE=true
@@ -2451,7 +2452,7 @@ sh_mkparted() {
 			((++cnextpart))
 			cnextpercent=$((AsDiskPercent[boot] + AsDiskPercent[swap] + AsDiskPercent[root]))
 			CSCRIPT+="mkpart primary ${AsFs[root]:-ext4} ${cini} ${cnextpercent}% set ${cnextpart} boot on "
-			Amntpoint+=(["${AConfDisk[_DEVICE]}${ext}$cnextpart"]="/|ext4|1")
+			Amntpoint+=(["${AConfDisk[_DEVICE]}${ext}$cnextpart"]="/|${AsFs[root]:-ext4}|1")
 			cini="${cnextpercent}%"
 
 			#home
@@ -2490,6 +2491,10 @@ sh_mkparted() {
 		Amkfs+=(["ext4"]="mkfs.ext4")
 		LMKPARTED=true
 		LMKPARTED_DEVICE="${AConfDisk[_DEVICE]}"
+		# Marca que o Amntpoint acabou de ser montado pelo automático (com os
+		# sistemas de arquivos escolhidos); o próximo set_disk_choosed não deve
+		# refazê-lo a partir do disco, que ainda não tem FS nas partições novas.
+		LMKPARTED_AGORA=true
 		LFS=true
 		LPARTITION=true
 		LFSREVISED=true
@@ -5045,27 +5050,24 @@ sh_testcommand() {
 
 sh_execUtilDisk() {
 	local exit_status
+	local cmodo
+
+	sh_getBootEFI && cmodo="UEFI" || cmodo="BIOS"
+
 	${DIALOG} \
-		--title "Modify Partition Table on ${AConfDisk[_DEVICE]}" \
+		--title "$(gettext 'Layout exigido') - ${AConfDisk[_DEVICE]}" \
 		--colors \
 		--msgbox "\n
-${BOLD}${software} $(gettext "será executado no disco") ${AConfDisk[_DEVICE]}.${RESET}\n\n
-$(gettext "Para sistemas BIOS, ")\
-$(gettext "tabelas de partições MBR (dos) ou GPT são suportadas.")\n
-$(gettext "Para usar o GPT em sistemas de BIOS de PC, ")
-$(gettext "uma partição vazia de 1 MB deve ser adicionada")\n
-$(gettext "nos primeiros 2 GB do disco com flag bios_grub ativada.")\n
-${BOLD}$(gettext "NOTA: você não precisa disso em sistemas UEFI.")${RESET}\n\n
-$(gettext "Para sistemas UEFI, GPT é obrigatório, e uma partição FAT32 com pelo menos")\n
-$(gettext "100MB deve ser criado com a flag boot,")
-$(gettext "este será usado como")\n
-$(gettext "Partição do sistema UEFI.")\
-$(gettext "Esta partição deve ter um ponto de montagem como") '/boot/efi'\n\n
-$(gettext "Pelo menos 1 partição é necessária para rootfs") '(/)'.\n
-$(gettext "Para o swap,") $(gettext "Uma RAM*2 deve ser realmente suficiente.")\
-$(gettext "Para o / minímo de 600 MB são necessários.")\n\n
-${BOLD}$(gettext "AVISO: /usr não é suportado como uma partição separada.")${RESET}\n
-${RESET}\n" 18 80
+${BOLD}${software} $(gettext "será executado no disco") ${AConfDisk[_DEVICE]}.${RESET}\n
+$(gettext "Sistema iniciado em modo:") ${BOLD}${YELLOW}${cmodo}${RESET}\n\n
+${BOLD}${CYAN}$(gettext "Crie as partições NESTA ORDEM (tabela GPT):")${RESET}\n\n
+ ${BOLD}1${RESET}  BIOS boot    2 MiB    $(gettext "tipo") ${CYAN}BIOS boot${RESET} $(gettext "(sem formatar)")\n
+ ${BOLD}2${RESET}  EFI System   512 MiB  $(gettext "tipo") ${CYAN}EFI System${RESET}  -> vfat  /boot/efi\n
+ ${BOLD}3+${RESET} /boot, swap, /home     ${YELLOW}$(gettext "(opcionais)")${RESET}\n
+ ${BOLD}..${RESET} $(gettext "raiz")          ${RED}$(gettext "obrigatória")${RESET}  -> ext4/xfs/btrfs/f2fs/jfs  /\n\n
+$(gettext "Esse é o mesmo layout do particionamento automático e funciona em BIOS e UEFI.")\n
+$(gettext "Tabela MBR (dos) só é aceita em modo BIOS, sem as partições 1 e 2.")\n\n
+${BOLD}${RED}$(gettext "AVISO:")${RESET} $(gettext "/usr não é suportado como partição separada.")\n" 20 80
 	exit_status=$?
 	if [ $exit_status -eq 0 ]; then
 		while true; do
@@ -5078,6 +5080,35 @@ ${RESET}\n" 18 80
 		return 1
 	fi
 	sh_disk_part_info
+	return 0
+}
+
+# Particionamento automático. Era o bloco "automatic" de sh_menuUtilDisk;
+# virou função para também ser chamado direto do FileSystem, quando o layout
+# feito pelo usuário não está pronto para a instalação.
+sh_auto_partition() {
+	if sh_chooseTablePartition; then
+		LMKPARTED=false
+		oldgrafico=$grafico
+		grafico=1
+		sh_mkparted
+		grafico=$oldgrafico
+		sh_disk_part_info
+
+		# $LFDE/$LVM já foram decididos dentro de sh_getPartitionsPercent
+		# (chamada por sh_mkparted, via sh_ask_partition_mode). Se o usuário
+		# optou por LUKS ou LVM, encadeia direto na configuração de VG/LVs
+		# (senha também, se for LUKS), sem precisar que ele ache o menu
+		# "Fde"/"Lvm" manualmente depois.
+		if $LFDE; then
+			menu="Fde"
+			sh_confLvm
+		elif $LVM; then
+			menu="Lvm"
+			sh_confLvm
+		fi
+	fi
+	LAUTO=true
 	return 0
 }
 
@@ -5133,28 +5164,7 @@ ${BOLD}MODEL   : ${RESET}${RED}${MODEL_ORIGEM}${RESET}\n" \
 
 	case "$software" in
 	"automatic")
-		if sh_chooseTablePartition; then
-			LMKPARTED=false
-			oldgrafico=$grafico
-			grafico=1
-			sh_mkparted
-			grafico=$oldgrafico
-			sh_disk_part_info
-
-			# $LFDE/$LVM já foram decididos dentro de sh_getPartitionsPercent
-			# (chamada por sh_mkparted, via sh_ask_partition_mode). Se o usuário
-			# optou por LUKS ou LVM, encadeia direto na configuração de VG/LVs
-			# (senha também, se for LUKS), sem precisar que ele ache o menu
-			# "Fde"/"Lvm" manualmente depois.
-			if $LFDE; then
-				menu="Fde"
-				sh_confLvm
-			elif $LVM; then
-				menu="Lvm"
-				sh_confLvm
-			fi
-		fi
-		LAUTO=true
+		sh_auto_partition
 		return 0
 		;;
 	esac
@@ -5356,7 +5366,16 @@ $(printf "%${nlen}s$sep%-4s$sep%-6s$sep%6s$sep%-6s$sep%-15s$sep%-30s" "DEVICE" "
 			# pois esse valor pode ter sido restaurado de uma execução anterior
 			# (/tmp/void-install.conf) enquanto o disco físico mudou de conteúdo
 			# (ex: já tem um LUKS de um teste anterior).
-			sh_rebuild_amntpoint_for_new_disk
+			# Exceção: logo depois do particionamento automático deste disco, o
+			# Amntpoint já veio certo do sh_mkparted. Refazer agora trocaria os FS
+			# escolhidos por ext4 e perderia o /boot (as partições novas ainda não
+			# têm FS). LMKPARTED_AGORA não é salvo na configuração, então uma
+			# sessão restaurada sempre reconstrói.
+			if $LMKPARTED_AGORA && [[ "$LMKPARTED_DEVICE" == "$sd" ]]; then
+				LMKPARTED_AGORA=false
+			else
+				sh_rebuild_amntpoint_for_new_disk
+			fi
 			AsFs[_DEVICE]="$sd"
 		}
 
@@ -5376,6 +5395,13 @@ $(printf "%${nlen}s$sep%-4s$sep%-6s$sep%6s$sep%-6s$sep%-15s$sep%-30s" "DEVICE" "
 					return 0         # qui 07 mai 2026 21:22:11 -04
 				fi
 
+			# Disco já tem partições e não foi particionado pelo automático nesta
+			# sessão: mostra o que existe e pergunta se usa ou particiona agora.
+			elif [[ "$LMKPARTED_DEVICE" != "$sd" ]] && sh_disco_com_particoes "$sd"; then
+				sh_checkdisk "${AConfDisk[_DEVICE]}"
+				sh_menuUtilDisk
+				set_disk_choosed
+				return 0
 			fi
 			return 0
 			;;
@@ -6837,13 +6863,16 @@ sh_checkInstall() {
 		alerta "${cmsg_BootLoader^^}" "${RED}✗ ${cmsg_LimineNaoSuportaMbr}"
 		DEFITEM="${cmsg_BootLoader}"
 		return 1
+	elif [[ "${AConfBootLoader[_LOADER]}" == "limine" ]] && $LEFI && ! sh_check_esp_limine; then
+		DEFITEM="${cmsg_BootLoader}"
+		return 1
 	elif ! $LKEYMAP; then
 		alerta "${cmsg_Teclado^^}" "${RED}✗ ${cmsg_NotConfTeclado}"
-		DEFITEM="${cmsg_Teclado}"
+		DEFITEM="Regional"
 		return 1
 	elif ! $LTIMEZONE; then
 		alerta "TIMEZONE" "${RED}✗ ${cmsg_NotConfTimezone}"
-		DEFITEM="Timezone"
+		DEFITEM="Regional"
 		return 1
 	elif ! $LWM; then
 		alerta "WM" "${RED}✗ ${cmsg_NotConfWm}"
@@ -7137,7 +7166,7 @@ sh_limineInstall() {
 
 	if $LBIOS; then
 		sh_chroot_job "${cmsg_Instalando} Limine $(gettext 'para a plataforma') i386-pc" "
-      limine bios-install ${AConfDisk[_BOOTLOADER]} 1 --force
+      limine bios-install ${AConfDisk[_BOOTLOADER]} ${_PART_BIOS_NUM} --force
 	   "
 	fi
 
@@ -7157,10 +7186,16 @@ sh_limineInstall() {
     "
 
 		if ! sh_is_running_hypervisor; then
+			# Número real da ESP (em layout feito fora do instalador ela pode não
+			# ser a partição 2). Sem _PART_BOOT, mantém o 2 do layout automático.
+			local esp_num
+			esp_num="$(cat "/sys/class/block/$(basename "$(readlink -f "$_PART_BOOT")")/partition" 2>/dev/null)"
+			[[ -n "$esp_num" ]] || esp_num="$(grep -o '[0-9]*$' <<<"$_PART_BOOT")"
+			esp_num="${esp_num:-2}"
 			sh_chroot_job "${cmsg_Instalando} Limine $(gettext 'para a plataforma') x86_64-efi" "
         efibootmgr -c \
           -d ${AConfDisk[_BOOTLOADER]} \
-          -p 2 \
+          -p ${esp_num} \
           -L 'Limine' \
           -l '\EFI\limine\BOOTX64.EFI'
     	"
@@ -8148,6 +8183,77 @@ sh_splitarray() {
 	echo "${array[pos - 1]}"
 }
 
+# Devolve (stdout) o número da primeira partição do disco cujo tipo GPT é o
+# GUID informado em $2, em qualquer posição do disco. O tipo é mais confiável
+# que o nome exibido pelo lsblk. Partições de device-mapper (ex.:
+# /dev/mapper/pve-base1) não têm o arquivo "partition" no sysfs; nesse caso o
+# número vem do final do nome. Retorna 1 se não houver nenhuma.
+sh_get_part_num_by_type() {
+	local disk="$1"
+	local guid="$2"
+	local path ptype num
+
+	while read -r path ptype; do
+		[[ "${ptype,,}" == "$guid" ]] || continue
+		num="$(cat "/sys/class/block/$(basename "$(readlink -f "$path")")/partition" 2>/dev/null)"
+		[[ -n "$num" ]] || num="$(grep -o '[0-9]*$' <<<"$path")"
+		[[ -n "$num" ]] && echo "$num" && return 0
+	done < <(lsblk -lnpo PATH,PARTTYPE "$disk" 2>/dev/null)
+	return 1
+}
+
+sh_get_biosboot_num() {
+	sh_get_part_num_by_type "$1" "21686148-6449-6e6f-744e-656564454649"
+}
+
+sh_get_esp_num() {
+	sh_get_part_num_by_type "$1" "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+}
+
+# Confere a partição BIOS boot no disco do bootloader e ajusta LBIOS e
+# _PART_BIOS_NUM. Regra: só é obrigatória quando o sistema iniciou sem UEFI
+# e o disco é GPT. Em UEFI sem ela, o boot BIOS é simplesmente pulado.
+# $1 = true mostra o aviso de "apenas UEFI" (usado no Feito do FileSystem).
+sh_check_biosboot() {
+	local laviso="${1:-false}"
+	local disk="${AConfDisk[_BOOTLOADER]}"
+
+	LBIOS=true
+	_PART_BIOS_NUM=''
+
+	# MBR não usa partição BIOS boot
+	[[ "$(lsblk -dno PTTYPE "$disk" 2>/dev/null)" == "gpt" ]] || return 0
+
+	if _PART_BIOS_NUM="$(sh_get_biosboot_num "$disk")"; then
+		return 0
+	fi
+
+	if sh_getBootEFI && [[ "${AConfDisk[_DISKTABLE]}" != "GPT_BIOS" ]]; then
+		# Sem BIOS boot e sem ESP o disco não inicia de jeito nenhum
+		if ! sh_get_esp_num "$disk" >/dev/null; then
+			alerta "=== UEFI ===" \
+				"${BOLD}${RED}$(gettext 'ERRO:')${RESET} $(gettext 'o sistema iniciou em UEFI, mas o disco não tem partição EFI System.')" \
+				"$(gettext 'Crie uma partição de') ${CYAN}512 MiB${RESET} $(gettext 'do tipo') ${CYAN}EFI System${RESET} (vfat) $(gettext 'no disco') ${disk}" \
+				"$(gettext 'ou use o particionamento automático.')"
+			return 1
+		fi
+		LBIOS=false
+		if $laviso && [[ "${_UEFI_AVISADO:-}" != "$disk" ]]; then
+			_UEFI_AVISADO="$disk"
+			info "=== BIOS BOOT ===" \
+				"\n$(gettext 'Partição BIOS boot não encontrada no disco') ${disk}." \
+				"\n${BOLD}${YELLOW}$(gettext 'O sistema vai iniciar apenas em modo UEFI.')${RESET}"
+		fi
+		return 0
+	fi
+
+	alerta "=== BIOS BOOT ===" \
+		"${BOLD}${RED}$(gettext 'ERRO:')${RESET} $(gettext 'disco GPT em modo BIOS precisa de uma partição BIOS boot.')" \
+		"$(gettext 'Crie uma partição de') ${CYAN}2 MiB${RESET} $(gettext 'do tipo') ${CYAN}BIOS boot${RESET} $(gettext 'no disco') ${disk}" \
+		"$(gettext 'ou use o particionamento automático.')"
+	return 1
+}
+
 sh_validate_filesystem() {
 	local mntpoint
 	local fstype
@@ -8220,16 +8326,10 @@ ${BOLD}${RED}$(gettext "Deseja continuar sem suporte a UEFI?")\n\n"; then
 		fi
 	fi
 
-	if $LEFI; then
-		for i in {0..9}; do
-			[[ "$(sh_splitarray "${AARRAY_PART_DEVICES[${AConfDisk[_BOOTLOADER]}${ext}${i}]}" 8)" = "BIOS boot" ]] && {
-				LBIOS=true
-				break
-			} || LBIOS=false
-		done
-		if ! $LBIOS; then # alguns device block em lvm não são detectados pelo lsblk
-			[[ -n "$(sh_splitarray "${AARRAY_PART_DEVICES[${AConfDisk[_BOOTLOADER]}${ext}1]}" 8)" ]] && LBIOS=true
-		fi
+	# alguns device block em lvm não são detectados pelo lsblk
+	if ! sh_check_biosboot false; then
+		DEFITEM="FileSystem"
+		return 1
 	fi
 
 	for i in "${!Amntpoint[@]}"; do
@@ -8334,8 +8434,313 @@ sh_getyes() {
 	esac
 }
 
+# Lista (stdout, já com \n e cores do dialog) as partições de um único disco:
+# nome, sistema de arquivos, tamanho e tipo. Partições ntfs recebem a marca
+# "← Windows". Retorna 0 se encontrou ntfs (Windows) no disco, 1 se não.
+sh_lista_particoes() {
+	local disk="$1"
+	local line PATH_ TYPE_ FSTYPE_ SIZE_ PARTTYPENAME_
+	local cmarca
+	local lwin=false
+
+	while read -r line; do
+		PATH_='' TYPE_='' FSTYPE_='' SIZE_='' PARTTYPENAME_=''
+		eval "${line//=/_=}"
+		[[ "$TYPE_" == "part" ]] || continue
+		cmarca=''
+		if [[ "$FSTYPE_" == "ntfs" ]]; then
+			lwin=true
+			cmarca="${RED}← Windows${RST}"
+		fi
+		printf '  %-14s %-6s %7s  %s %s\\n' "${PATH_##*/}" "$FSTYPE_" "$SIZE_" "$PARTTYPENAME_" "$cmarca"
+	done < <(lsblk -npPo PATH,TYPE,FSTYPE,SIZE,PARTTYPENAME "$disk" 2>/dev/null)
+	$lwin
+}
+
+# Chamada no Armazenamento, depois do Selecionar, quando o disco já tem
+# partições e o usuário não passou pelo particionamento (muitos não percebem
+# o botão Particionamento). Retorna 0 se ele escolheu particionar agora.
+sh_disco_com_particoes() {
+	local disk="$1"
+	local cpartes
+	local lwin=false
+	local cusar="$(gettext 'Usar')"
+	local cparticionar="$(gettext 'Particionar')"
+	local cdefault
+	local opc
+
+	cpartes="$(sh_lista_particoes "$disk")" && lwin=true
+	$lwin && cdefault="$cusar" || cdefault="$cparticionar"
+
+	opc=$(${DIALOG} \
+		--backtitle "$ccabec" \
+		--colors \
+		--no-cancel \
+		--default-item "$cdefault" \
+		--ok-label "${cmsg_Aceitar}" \
+		--title "${cmsg_Disco}" \
+		--menu "\n$(gettext 'O disco') ${CYAN}${disk}${RST} (${MODEL_ORIGEM} · ${SIZE_ORIGEM}) $(gettext 'já possui partições:')\n\n\
+${cpartes}${cpartes:+\n}\
+$(gettext 'Você quer usar essas partições assim mesmo ou particionar o disco agora?')\n\
+$(gettext 'Se não tiver certeza, use o particionamento automático: ele apaga somente este disco e cria o layout ideal.')\n" \
+		0 0 2 \
+		"$cusar" "$(gettext 'Usar as partições atuais (definir no FileSystem)')" \
+		"$cparticionar" "$(gettext 'Abrir o particionamento (automático recomendado)')" \
+		2>&1 >/dev/tty)
+
+	[[ "$opc" == "$cparticionar" ]]
+}
+
+# Chamada no Feito do FileSystem quando o layout não passou na validação.
+# Recomenda o particionamento automático, explicando os benefícios e listando
+# exatamente o que será apagado (só as partições DESTE disco). Se houver
+# Windows no disco, o cursor começa em "Corrigir" em vez de "Automático".
+# Devolve (stdout): auto | corrigir | menu
+sh_fs_layout_invalido() {
+	local disk="${AConfDisk[_DEVICE]}"
+	local line
+	local lwin=false
+	local cpartes=''
+	local coutros=''
+	local cauto="$(gettext 'Automático')"
+	local ccorrigir="$(gettext 'Corrigir')"
+	local cmenu="$(gettext 'Menu')"
+	local cdefault
+	local opc
+
+	cpartes="$(sh_lista_particoes "$disk")" && lwin=true
+
+	while read -r line; do
+		[[ "$line" == "$disk" ]] && continue
+		coutros+="${line##*/}, "
+	done < <(lsblk -dnpo NAME,TYPE 2>/dev/null | awk '$2 == "disk" {print $1}')
+	coutros="${coutros%, }"
+
+	$lwin && cdefault="$ccorrigir" || cdefault="$cauto"
+
+	opc=$(${DIALOG} \
+		--backtitle "$ccabec" \
+		--colors \
+		--no-cancel \
+		--default-item "$cdefault" \
+		--ok-label "${cmsg_Aceitar}" \
+		--title "${cmsg_TitleFileSystem}" \
+		--menu "\n$(gettext 'O layout do disco') ${CYAN}${disk}${RST} $(gettext 'não está pronto para a instalação.')\n\n\
+${YELLOW}$(gettext 'Recomendado: particionamento automático')${RST}\n\
+ ${GREEN}✓${RST} $(gettext 'layout testado (BIOS boot, EFI, raiz, swap/home opcionais)')\n\
+ ${GREEN}✓${RST} $(gettext 'inicia em UEFI e em BIOS')\n\
+ ${GREEN}✓${RST} $(gettext 'pontos de montagem e formatação já definidos')\n\
+ ${GREEN}✓${RST} $(gettext 'opção de criptografia (LUKS) e LVM')\n\n\
+$(gettext 'O automático apaga') ${RED}$(gettext 'somente')${RST} $(gettext 'o disco') ${CYAN}${disk}${RST} (${MODEL_ORIGEM} · ${SIZE_ORIGEM}):\n\
+${cpartes}\
+${coutros:+\n${GREEN}$(gettext 'Os outros discos') (${coutros}) $(gettext 'NÃO serão alterados.')${RST}\n}" \
+		0 0 3 \
+		"$cauto" "$(gettext 'Particionar automaticamente (recomendado)')" \
+		"$ccorrigir" "$(gettext 'Voltar à lista e ajustar manualmente')" \
+		"$cmenu" "$(gettext 'Voltar ao menu (FileSystem fica pendente)')" \
+		2>&1 >/dev/tty)
+
+	case "$opc" in
+	"$cauto") echo "auto" ;;
+	"$cmenu") echo "menu" ;;
+	*) echo "corrigir" ;;
+	esac
+}
+
+# Chamada no Feito, depois da validação: se a raiz não vai ser formatada e já
+# tem arquivos, avisa que o VoidBR será instalado por cima deles e oferece
+# formatar. A partição é montada só para leitura e desmontada logo em seguida.
+sh_check_root_reuso() {
+	local part="$_PART_ROOT"
+	local fs fmt tmp
+	local lcheio=false
+	local cformatar="$(gettext 'Formatar')"
+	local cmanter="$(gettext 'Manter')"
+	local opc
+
+	[[ -n "$part" ]] || return 0
+	fs="$(sh_splitarray "${Amntpoint[$part]}" 2)"
+	fmt="$(sh_splitarray "${Amntpoint[$part]}" 3)"
+	[[ "$fmt" == "0" ]] || return 0
+
+	tmp="$(mktemp -d)"
+	if mount -o ro "$part" "$tmp" 2>/dev/null; then
+		[[ -n "$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit 2>/dev/null)" ]] && lcheio=true
+		umount "$tmp" 2>/dev/null
+	fi
+	rmdir "$tmp" 2>/dev/null
+	$lcheio || return 0
+
+	opc=$(${DIALOG} \
+		--backtitle "$ccabec" \
+		--colors \
+		--no-cancel \
+		--default-item "$cformatar" \
+		--ok-label "${cmsg_Aceitar}" \
+		--title "${cmsg_TitleFileSystem}" \
+		--menu "\n$(gettext 'A partição') ${CYAN}${part}${RST} ($(gettext 'raiz') /) ${YELLOW}$(gettext 'NÃO será formatada')${RST} $(gettext 'e já contém arquivos.')\n\
+$(gettext 'O VoidBR será instalado por cima deles, misturando com o que já existe.')\n" \
+		0 0 2 \
+		"$cformatar" "$(gettext 'Formatar a partição e instalar do zero (recomendado)')" \
+		"$cmanter" "$(gettext 'Instalar por cima mesmo assim')" \
+		2>&1 >/dev/tty)
+
+	if [[ "$opc" == "$cformatar" ]]; then
+		Amntpoint["$part"]="/|$fs|1"
+		Amkfs+=(["$fs"]="mkfs.$fs")
+	fi
+	return 0
+}
+
+# Confere se o layout atual do disco atende ao esquema mínimo exigido pelo
+# instalador (o mesmo que o particionamento automático cria). Identifica as
+# partições pelo TIPO (PARTTYPENAME), não pelo número nem pelo label, já que
+# muitos usuários particionam com ferramentas externas (GParted etc.).
+# Imprime o relatório (✓/✗) e retorna 0 se atende, 1 se não atende.
+sh_check_layout() {
+	local disk="$1"
+	local pttype
+	local ctab
+	local lefi=false
+	local lok=true
+	local nbios=0 nesp=0 nroot=0
+	local line PATH_ TYPE_ FSTYPE_ PARTTYPENAME_
+	local report=''
+
+	sh_getBootEFI && [[ "${AConfDisk[_DISKTABLE]}" != "GPT_BIOS" ]] && lefi=true
+	pttype="$(lsblk -dno PTTYPE "$disk" 2>/dev/null)"
+	ctab="${pttype^^}"
+	[[ "$pttype" == "dos" ]] && ctab="MBR"
+
+	while read -r line; do
+		PATH_='' TYPE_='' FSTYPE_='' PARTTYPENAME_=''
+		eval "${line//=/_=}"
+		[[ "$TYPE_" == "part" ]] || continue
+		case "$PARTTYPENAME_" in
+		"BIOS boot") ((++nbios)) ;;
+		"EFI System") ((++nesp)) ;;
+		*swap* | "Extended" | "Microsoft reserved" | "Windows recovery environment") ;;
+		*)
+			case "$FSTYPE_" in
+			crypto_LUKS | ntfs | vfat | exfat) ;;
+			*) ((++nroot)) ;;
+			esac
+			;;
+		esac
+	done < <(lsblk -npPo PATH,TYPE,FSTYPE,PARTTYPENAME "$disk" 2>/dev/null)
+
+	$lefi && report+="$(gettext 'Modo de boot:') ${BOLD}UEFI${RESET}\n" || report+="$(gettext 'Modo de boot:') ${BOLD}BIOS${RESET}\n"
+
+	if [[ -z "$pttype" ]]; then
+		report+="${RED}✗${RESET} $(gettext 'Disco sem tabela de partições')\n"
+		lok=false
+	elif $lefi && [[ "$pttype" != "gpt" ]]; then
+		report+="${RED}✗${RESET} $(gettext 'Tabela') ${ctab} $(gettext '— em UEFI a tabela precisa ser GPT')\n"
+		lok=false
+	else
+		report+="${GREEN}✓${RESET} $(gettext 'Tabela') ${ctab}\n"
+	fi
+
+	if [[ "$pttype" == "gpt" ]]; then
+		if ((nbios)); then
+			report+="${GREEN}✓${RESET} $(gettext 'Partição BIOS boot')\n"
+		elif $lefi; then
+			report+="${YELLOW}-${RESET} $(gettext 'Partição BIOS boot (opcional em UEFI)')\n"
+		else
+			report+="${RED}✗${RESET} $(gettext 'Falta partição BIOS boot (obrigatória em BIOS com GPT)')\n"
+			lok=false
+		fi
+	fi
+
+	if $lefi; then
+		if ((nesp)); then
+			report+="${GREEN}✓${RESET} $(gettext 'Partição EFI System')\n"
+		else
+			report+="${RED}✗${RESET} $(gettext 'Falta partição EFI System (obrigatória em UEFI)')\n"
+			lok=false
+		fi
+	fi
+
+	if ((nroot)); then
+		report+="${GREEN}✓${RESET} $(gettext 'Partição disponível para a raiz (/)')\n"
+	else
+		report+="${RED}✗${RESET} $(gettext 'Nenhuma partição disponível para a raiz (/)')\n"
+		lok=false
+	fi
+
+	echo "$report"
+	$lok
+}
+
+# Chamada no Instalar quando o bootloader é o Limine: ele copia o kernel e o
+# initramfs para a ESP (via update-limine), então uma ESP pequena, como a de
+# 100 MiB do Windows, pode encher. Pergunta se continua mesmo assim.
+sh_check_esp_limine() {
+	local part="$_PART_BOOT"
+	local nbytes nmib
+
+	[[ -n "$part" ]] || return 0
+	nbytes="$(lsblk -bdno SIZE "$part" 2>/dev/null)"
+	[[ -n "$nbytes" ]] || return 0
+	nmib=$((nbytes / 1024 / 1024))
+	((nmib >= 300)) && return 0
+
+	conf "${cmsg_BootLoader^^}" \
+		"\n$(gettext 'A partição EFI') ${CYAN}${part}${RST} $(gettext 'tem só') ${YELLOW}${nmib} MiB${RST}." \
+		"\n$(gettext 'O Limine copia o kernel e o initramfs para ela, e esse espaço pode não ser suficiente.')" \
+		"\n$(gettext 'Recomendado: partição EFI com 300 MiB ou mais, ou usar o GRUB como bootloader.')" \
+		"\n\n${BOLD}${YELLOW}$(gettext 'Deseja continuar mesmo assim?')${RST}"
+}
+
+# Abre o particionamento a partir do FileSystem (item ">> Particionar disco"
+# ou botão Particionamento): mesmo menu do Armazenamento. Se a tabela de
+# partições mudou por uma ferramenta manual (cfdisk, fdisk...), refaz os pontos
+# de montagem a partir do disco. No automático não precisa: o próprio
+# sh_mkparted já monta o Amntpoint certo.
+sh_fs_particionar() {
+	local antes depois
+
+	antes="$(lsblk -nrpo NAME,SIZE,PARTTYPE,FSTYPE "${AConfDisk[_DEVICE]}" 2>/dev/null)"
+	sh_checkdisk "${AConfDisk[_DEVICE]}"
+	sh_menuUtilDisk
+	LMKPARTED_AGORA=false
+	depois="$(lsblk -nrpo NAME,SIZE,PARTTYPE,FSTYPE "${AConfDisk[_DEVICE]}" 2>/dev/null)"
+	if [[ "$antes" != "$depois" ]] && ! $LAUTO; then
+		sh_rebuild_amntpoint_for_new_disk
+	fi
+}
+
 sh_choose_Partition() {
 	sh_umount_fs
+
+	# Confere o layout do disco uma vez, ao entrar: o usuário fica sabendo do
+	# problema antes de configurar as partições (o Feito confere de novo). Se o
+	# layout estiver certo, só avisa quando não houver BIOS boot (apenas UEFI).
+	local clayout
+	if $LDISK; then
+		if ! clayout="$(sh_check_layout "${AConfDisk[_DEVICE]}")"; then
+			if conf "${cmsg_TitleFileSystem}" \
+				"\n$(gettext 'O layout do disco') ${CYAN}${AConfDisk[_DEVICE]}${RST} $(gettext 'não atende ao esquema exigido:')\n\n" \
+				"${clayout}" \
+				"\n${BOLD}${YELLOW}$(gettext 'Deseja ir para o particionamento agora?')${RST}"; then
+				sh_fs_particionar
+			fi
+		else
+			sh_check_biosboot true
+		fi
+	fi
+
+	# Raiz sugerida num disco particionado fora do instalador: avisa uma vez por
+	# que ela não será formatada (pode conter dados) e como mudar isso.
+	if ${LROOT_AVISO:-false} && [[ "$(sh_splitarray "${Amntpoint[$_ROOT_SUGERIDA]}" 1)" == "/" ]]; then
+		info "${cmsg_TitleFileSystem}" \
+			"\n$(gettext 'A partição') ${CYAN}${_ROOT_SUGERIDA}${RST} $(gettext 'foi sugerida como raiz') (/)," \
+			"$(gettext 'mas') ${YELLOW}$(gettext 'NÃO será formatada')${RST}: $(gettext 'ela foi criada fora do instalador e pode conter dados.')" \
+			"" \
+			"$(gettext 'Se quiser instalar do zero nela, selecione a partição na lista, vá em Mudar e responda Sim em formatar.')"
+		LROOT_AVISO=false
+	fi
+
 	while true; do
 		sh_disk_part_info
 		local array=()
@@ -8354,6 +8759,8 @@ sh_choose_Partition() {
 		local part=
 		local -A Aoldfstype=()
 		local dsk
+		local citem=">> $(gettext 'Particionar disco')"
+		local cdefault="${AsFs[_DEVICE]}$(sh_getNvme)1"
 
 		if ! $LDISK; then
 			info "${cmsg_TitleFileSystem}" "\n\n${RED}$(gettext 'Disco de armazenamento não foi escolhido')${RST}"
@@ -8380,9 +8787,23 @@ sh_choose_Partition() {
 		fi
 
 		if [[ "${#ARRAY_PART_DEVICES[@]}" -eq 0 ]]; then
-			info "${cmsg_TitleFileSystem}" "\n\n${RED}$(gettext 'Disco de armazenamento não foi particionado')${RST}"
+			if conf "${cmsg_TitleFileSystem}" \
+				"\n\n${RED}$(gettext 'Disco de armazenamento não foi particionado')${RST}" \
+				"\n\n${BOLD}${YELLOW}$(gettext 'Deseja particionar agora?')${RST}"; then
+				sh_fs_particionar
+				continue
+			fi
 			return 1
 		fi
+
+		# Layout fora do esquema: o cursor já começa no ">> Particionar disco".
+		sh_check_layout "${AConfDisk[_DEVICE]}" >/dev/null || cdefault="$citem"
+
+		# Primeira linha da lista: atalho visível para o particionamento
+		# (muitos usuários não percebem o botão no rodapé).
+		array[n++]="$citem"
+		array[n++]="$(printf "$sep%s" "$(gettext 'Abrir o particionamento (automático, cfdisk, fdisk, gdisk, parted)')")"
+		nlen=${#citem}
 
 		for i in "${ARRAY_PART_DEVICES[@]}"; do
 			array[n++]="$i"
@@ -8405,7 +8826,7 @@ sh_choose_Partition() {
 		((nlen += 6))
 		part=$(${DIALOG} \
 			--defaultno \
-			--default-item "${AsFs[_DEVICE]}$(sh_getNvme)1" \
+			--default-item "$cdefault" \
 			--backtitle "$ccabec" \
 			--title "${cmsg_TitleFileSystem}" \
 			--ok-label "${cmsg_Mudar}" \
@@ -8413,6 +8834,8 @@ sh_choose_Partition() {
 			--colors \
 			--extra-button \
 			--extra-label "${cmsg_info_particao}" \
+			--help-button \
+			--help-label "$(gettext 'Particionamento')" \
 			--menu "${cmsg_MENU}\n\n\
 $(printf "%${nlen}s$sep%-11s$sep%6s$sep%-20s$sep%-20s$sep%-20s$sep%-8s$sep%s" \
 				"PARTITION" \
@@ -8427,20 +8850,48 @@ $(printf "%${nlen}s$sep%-11s$sep%6s$sep%-20s$sep%-20s$sep%-20s$sep%-8s$sep%s" \
 
 		exit_status=$?
 		dsk="${part%%[p0-9]*([0-9])}"
+		[[ "$part" == "$citem" ]] && dsk="${AConfDisk[_DEVICE]}"
 
 		case $exit_status in
 		"$D_ESC" | "$D_CANCEL")
-			LFS=true
-			LPARTITION=true
-			LFSREVISED=true
-			return 0
+			# Feito: valida o layout configurado (raiz, ESP, BIOS boot, pontos
+			# de montagem repetidos) antes de aceitar. Se não passar, recomenda o
+			# particionamento automático; o usuário também pode corrigir na lista
+			# ou voltar ao menu com o FileSystem pendente.
+			if sh_validate_filesystem; then
+				sh_check_root_reuso
+				LFS=true
+				LPARTITION=true
+				LFSREVISED=true
+				return 0
+			fi
+			case "$(sh_fs_layout_invalido)" in
+			auto)
+				sh_auto_partition
+				;;
+			menu)
+				LFSREVISED=false
+				DEFITEM="FileSystem"
+				return 1
+				;;
+			esac
+			continue
 			;;
 		3)
 			result=$(fdisk -x "$dsk")
 			display_result "$result" "${cmsg_part_disk^^}"
 			continue
 			;;
+		"$D_HELP")
+			sh_fs_particionar
+			continue
+			;;
 		esac
+
+		if [[ "$part" == "$citem" ]]; then
+			sh_fs_particionar
+			continue
+		fi
 
 		oldfstype="${Aoldfstype[$part]}"
 		oldmntpoint="$(sh_splitarray "${Amntpoint[$part]}" 1)"
@@ -8641,6 +9092,104 @@ sh_getparamfile() {
 	return 1
 }
 
+# Submenu Regional: agrupa Teclado, Timezone e Locale, que antes eram três
+# itens separados no menu principal. Ao concluir um item, o cursor desce para
+# o próximo; ao concluir o Locale com os três definidos, volta ao menu principal.
+sh_menu_regional() {
+	local cOK="${RST}${BOLD}${GREEN}✓ ${RST}${YELLOW}"
+	local cNOK="${RST}${BOLD}${RED}✗ ${RST}${UNDERLINE}${BOLD}${RED}[${cmsg_Nao_definido}]${RST} ● "
+	local item="${cmsg_Teclado}"
+	local opc
+	local m_keymap m_timezone m_locale
+
+	while true; do
+		$LKEYMAP && m_keymap="${cOK}[${AConfLocale[_KEYMAP]}]${RST} ● " ||
+			m_keymap="${cNOK}"
+		$LTIMEZONE && m_timezone="${cOK}[${AConfLocale[_TIMEZONE]}]${RST} ● " ||
+			m_timezone="${cNOK}"
+		$LLOCALE && m_locale="${cOK}[${AConfLocale[_LOCALE]} ${AConfLocale[_REGION]}]${RST} ● " ||
+			m_locale="${cNOK}"
+
+		opc=$(${DIALOG} \
+			--backtitle "$ccabec" \
+			--clear \
+			--colors \
+			--default-item "$item" \
+			--ok-label "${cmsg_Aceitar}" \
+			--cancel-label "${cmsg_ButtonBack}" \
+			--title "$APP - Regional" \
+			--menu "${RESET}${cmsg_MENU}" \
+			12 100 3 \
+			"${cmsg_Teclado}" "${m_keymap}${cmsg_descTeclado}" \
+			"Timezone" "${m_timezone}${cmsg_descTimezone}" \
+			"Locale" "${m_locale}${cmsg_descLocale}" \
+			2>&1 >/dev/tty) || return 0
+
+		case "$opc" in
+		"${cmsg_Teclado}") sh_chooseKeymap && $LKEYMAP && item="Timezone" ;;
+		"Timezone") sh_chooseTimezone && $LTIMEZONE && item="Locale" ;;
+		"Locale")
+			if sh_chooseLocale && $LKEYMAP && $LTIMEZONE && $LLOCALE; then
+				return 0
+			fi
+			;;
+		esac
+	done
+}
+
+# Submenu Avançado: agrupa Saúde do disco, Fde, Lvm, Vg e Clonedisk, que
+# antes ficavam soltos no menu principal, abaixo do '↑↓'.
+sh_menu_avancado() {
+	local cOK="${RST}${BOLD}${GREEN}"
+	local cNAO="${RST}${YELLOW}"
+	# "menu" precisa ter esse nome: sh_confLvm lê $menu ("Fde" ou "Lvm")
+	# para decidir se configura com ou sem criptografia.
+	local menu
+	local item="${cmsg_Saude_disco}"
+	local m_fde m_lvm
+
+	while true; do
+		$LFDE && m_fde="${cOK}[$(gettext 'sim')]${RST} " || m_fde="${cNAO}[$(gettext 'não')]${RST} "
+		$LVM && m_lvm="${cOK}[$(gettext 'sim')]${RST} " || m_lvm="${cNAO}[$(gettext 'não')]${RST} "
+
+		menu=$(${DIALOG} \
+			--backtitle "$ccabec" \
+			--clear \
+			--colors \
+			--default-item "$item" \
+			--ok-label "${cmsg_Aceitar}" \
+			--cancel-label "${cmsg_ButtonBack}" \
+			--title "$APP - $(gettext 'Avançado')" \
+			--menu "${RESET}${cmsg_MENU}" \
+			14 100 5 \
+			"${cmsg_Saude_disco}" "${cmsg_Testar_Saude_disco} ${AConfDisk[_HEALTH]}" \
+			"Fde" "${m_fde}$(gettext 'Criptografia de disco completo + LVM (opcional)')" \
+			"Lvm" "${m_lvm}$(gettext 'Gerenciamento de Volume Lógico LVM (opcional)')" \
+			"Vg" "Delete/Clear Volume Group (VG) from LVM (optional)" \
+			"Clonedisk" "$(gettext 'Utilitário para clonar discos (opcional)')" \
+			2>&1 >/dev/tty) || return 0
+
+		item="$menu"
+		case "$menu" in
+		"${cmsg_Saude_disco}") sh_check_disk_health ;;
+		"Fde")
+			if sh_confLvm && $LFDE; then
+				DEFITEM="${cmsg_Instalar}"
+				return 0
+			fi
+			;;
+		"Lvm")
+			if sh_confLvm && $LVM; then
+				DEFITEM="${cmsg_Instalar}"
+				return 0
+			fi
+			;;
+		"Vg") sh_chooseVg ;;
+		"Clonedisk") sh_run_binary 'void-clonedisk' ;;
+		esac
+	done
+}
+
 sh_main_menu() {
 	local cOK="${RST}${BOLD}${GREEN}✓ ${RST}${YELLOW}"
 	local cNOK="${RST}${BOLD}${RED}✗ ${cERRO}[${cmsg_Nao_definido}]${RST} ● "
@@ -8679,6 +9228,11 @@ sh_main_menu() {
 			MENU_TIMEZONE="${cNOK}"
 		$LLOCALE && MENU_LOCALE="${cOK}[${AConfLocale[_LOCALE]} ${AConfLocale[_REGION]}]${RST} ● " ||
 			MENU_LOCALE="${cNOK}"
+		if $LKEYMAP && $LTIMEZONE && $LLOCALE; then
+			MENU_REGIONAL="${cOK}[${AConfLocale[_KEYMAP]} · ${AConfLocale[_TIMEZONE]} · ${AConfLocale[_LOCALE]}]${RST} ● "
+		else
+			MENU_REGIONAL="${cNOK}"
+		fi
 		$LKERNEL && MENU_KERNEL="${cOK}[${AConfKernel[_KERNEL]}]${RST} ● " ||
 			MENU_KERNEL="${cNOK}"
 
@@ -8713,9 +9267,7 @@ sh_main_menu() {
 			"${cmsg_Disco}" "${MENU_DEVICE}${cmsg_descDisco}" \
 			"FileSystem" "${MENU_FS}${cmsg_descFileSystem}" \
 			"${cmsg_BootLoader}" "${MENU_BOOTLOADER}${cmsg_descBootLoader}" \
-			"${cmsg_Teclado}" "${MENU_KEYMAP}${cmsg_descTeclado}" \
-			"Timezone" "${MENU_TIMEZONE}${cmsg_descTimezone}" \
-			"Locale" "${MENU_LOCALE}${cmsg_descLocale}" \
+			"Regional" "${MENU_REGIONAL}$(gettext 'Teclado, fuso horário e localidade')" \
 			"Kernel" "${MENU_KERNEL}${cmsg_descKernel}" \
 			"Wm" "${MENU_WM}${cmsg_descWm}" \
 			"Dm" "${MENU_DM}${cmsg_descDm}" \
@@ -8723,13 +9275,8 @@ sh_main_menu() {
 			"${cmsg_Usuario}" "${MENU_EXTRA}${cmsg_descExtra}" \
 			"${cmsg_Instalar}" "${cmsg_descInstalar}" \
 			'↑↓' '↓↑' \
-			"${cmsg_Saude_disco}" "${cmsg_Testar_Saude_disco} ${AConfDisk[_HEALTH]}" \
-			"Fde" "$(gettext 'Criptografia de disco completo + LVM (opcional)')" \
-			"Lvm" "$(gettext 'Gerenciamento de Volume Lógico LVM (opcional)')" \
-			"Vg" "Delete/Clear Volume Group (VG) from LVM (optional)" \
+			"$(gettext 'Avançado')" "$(gettext 'Saúde do disco, criptografia, LVM e utilitários de disco')" \
 			"${cmsg_Tema}" "$(gettext 'Seletor de temas do dialog (opcional)')" \
-			"${cmsg_Servicos}" "${cmsg_utilvoidservices}" \
-			"Clonedisk" "$(gettext 'Utilitário para clonar discos (opcional)')" \
 			"Wifi" "${cmsg_descWifi}" \
 			"Prompt" "$(gettext 'Prompt de comando - Exit para voltar')" \
 			"${cmsg_Sair}" "${cmsg_descSair}" \
@@ -8746,10 +9293,8 @@ sh_main_menu() {
 		"${cmsg_Source}") sh_chooseSource && [ -n "$LSOURCE" ] && DEFITEM="${cmsg_Disco}" ;;
 		"${cmsg_Disco}") sh_choose_disk && [ -n "$LDISK" ] && DEFITEM="FileSystem" ;;
 		"FileSystem") sh_choose_Partition && [ -n "$LPARTITION" ] && DEFITEM="${cmsg_BootLoader}" ;;
-		"${cmsg_BootLoader}") sh_choose_bootloadernew && [ -n "$LGRUB" ] && DEFITEM="${cmsg_Teclado}" ;;
-		"${cmsg_Teclado}") sh_chooseKeymap && [ -n "$LKEYMAP" ] && DEFITEM="Timezone" ;;
-		"Timezone") sh_chooseTimezone && [ -n "$LTIMEZONE" ] && DEFITEM="Locale" ;;
-		"Locale") sh_chooseLocale && [ -n "$LLOCALE" ] && DEFITEM="Kernel" ;;
+		"${cmsg_BootLoader}") sh_choose_bootloadernew && [ -n "$LGRUB" ] && DEFITEM="Regional" ;;
+		"Regional") sh_menu_regional && $LKEYMAP && $LTIMEZONE && $LLOCALE && DEFITEM="Kernel" ;;
 		"Kernel") sh_choose_kernel && [ -n "$LKERNEL" ] && DEFITEM="Wm" ;;
 		"Wm") sh_choose_wm && [ -n "$LWM" ] && DEFITEM="Dm" ;;
 		"Dm") sh_choose_dm && [ -n "$LDM" ] && DEFITEM="Audio" ;;
@@ -8757,13 +9302,8 @@ sh_main_menu() {
 		"${cmsg_Usuario}") sh_confadduser "$@" && [ -n "$LEXTRA" ] && DEFITEM="${cmsg_Instalar}" ;;
 		"${cmsg_Instalar}") sh_install ;;
 		'↑↓') : ;;
-		"${cmsg_Saude_disco}") sh_check_disk_health ;;
+		"$(gettext 'Avançado')") sh_menu_avancado ;;
 		"${cmsg_Tema}") sh_run_binary 'voidbr-dialog-theme-selector' ;;
-		"${cmsg_Servicos}") sh_run_binary 'void-services' "$LC_DEFAULT" "-g" ;;
-		"Clonedisk") sh_run_binary 'void-clonedisk' ;;
-		"Fde") sh_confLvm && [ -n "$LFDE" ] && DEFITEM="${cmsg_Instalar}" ;;
-		"Lvm") sh_confLvm && [ -n "$LVM" ] && DEFITEM="${cmsg_Instalar}" ;;
-		"Vg") sh_chooseVg ;;
 		"Wifi")
 			sh_run_binary 'voidbr-wifi-setup' && {
 				sh_check_internet && LHAS_INTERNET=true || LHAS_INTERNET=false
@@ -10008,6 +10548,7 @@ sh_rebuild_amntpoint_for_new_disk() {
 	local home_set=false
 	local luks_found=false
 	local fs
+	local acand_root=()
 
 	[[ -n "$device" ]] || return 1
 
@@ -10045,8 +10586,21 @@ sh_rebuild_amntpoint_for_new_disk() {
 		if [[ -n "$FSTYPE_" ]]; then
 			case "$FSTYPE_" in
 			vfat)
-				Amntpoint["$PATH_"]="/boot/efi|vfat|1"
-				efi_set=true
+				# Só a primeira partição do tipo EFI vira /boot/efi; outra vfat
+				# qualquer (dados, pendrive antigo) fica sem uso. Formata só a
+				# ESP criada pelo automático (label EFI); a de um disco
+				# particionado fora do instalador pode ter o boot do Windows ou
+				# de outro sistema, então é mantida.
+				if [[ "$PARTTYPENAME_" == *EFI* ]] && ! $efi_set; then
+					if [[ "$PARTLABEL_" == "EFI" ]]; then
+						Amntpoint["$PATH_"]="/boot/efi|vfat|1"
+					else
+						Amntpoint["$PATH_"]="/boot/efi|vfat|0"
+					fi
+					efi_set=true
+				else
+					Amntpoint["$PATH_"]="none|vfat|0"
+				fi
 				continue
 				;;
 			swap)
@@ -10107,17 +10661,33 @@ sh_rebuild_amntpoint_for_new_disk() {
 			;;
 		*)
 			case "$PTTYPE_" in
-			gpt) Amntpoint["$PATH_"]="none|$fs|0" ;;
+			gpt)
+				Amntpoint["$PATH_"]="none|$fs|0"
+				if [[ "$PARTTYPENAME_" == "Linux filesystem" || "$PARTTYPENAME_" == "Linux root (x86-64)" ]]; then
+					acand_root+=("$PATH_|$fs")
+				fi
+				;;
 			dos)
-				if ! $root_set; then
-					Amntpoint["$PATH_"]="/|$fs|1"
-					root_set=true
-				else
-					if ! $home_set; then
-						Amntpoint["$PATH_"]="/home|$fs|1"
-						home_set=true
+				# MBR não tem label de partição. Se o disco foi particionado
+				# pelo automático, mantém a dedução por posição (1ª raiz, 2ª
+				# home, formatando). Se foi particionado fora do instalador,
+				# não formata nada: usa a mesma sugestão de raiz do GPT.
+				if [[ "$LMKPARTED_DEVICE" == "$device" ]]; then
+					if ! $root_set; then
+						Amntpoint["$PATH_"]="/|$fs|1"
+						root_set=true
 					else
-						Amntpoint["$PATH_"]="none|$fs|0"
+						if ! $home_set; then
+							Amntpoint["$PATH_"]="/home|$fs|1"
+							home_set=true
+						else
+							Amntpoint["$PATH_"]="none|$fs|0"
+						fi
+					fi
+				else
+					Amntpoint["$PATH_"]="none|$fs|0"
+					if [[ "$PARTTYPENAME_" == "Linux" ]]; then
+						acand_root+=("$PATH_|$fs")
 					fi
 				fi
 				;;
@@ -10130,6 +10700,17 @@ sh_rebuild_amntpoint_for_new_disk() {
 			grep -P 'TYPE="(part)"' |
 			sort -k5,5 -k2,2
 	)
+
+	# Disco particionado fora do instalador (GPT sem o label ROOT do automático,
+	# ou MBR): se houver exatamente uma partição Linux, ela é sugerida como raiz,
+	# mas SEM formatar, porque pode conter dados. sh_choose_Partition explica.
+	_ROOT_SUGERIDA=''
+	LROOT_AVISO=false
+	if ! $root_set && ((${#acand_root[@]} == 1)); then
+		_ROOT_SUGERIDA="${acand_root[0]%%|*}"
+		Amntpoint["$_ROOT_SUGERIDA"]="/|${acand_root[0]#*|}|0"
+		LROOT_AVISO=true
+	fi
 
 	if $luks_found; then
 		sh_alert_luks_remnant
