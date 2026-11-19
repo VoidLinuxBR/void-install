@@ -4,7 +4,7 @@
 #
 #  void-install
 #  Created: 2022/12/24
-#  Updated: qua 18 nov 2026 04:12:42 -04
+#  Updated: qui 19 nov 2026 00:00:11 -04
 #
 #  Copyright (c) 2022-2026, Vilmar Catafesta <vcatafesta@gmail.com>
 #  All rights reserved.
@@ -52,7 +52,7 @@ shopt -s extglob
 
 #system
 readonly APP="${0##*/}"
-readonly _VERSION_='3.11.19-20261118'
+readonly _VERSION_='3.11.19-20261119'
 declare -g DEPENDENCIES=(dialog rsync awk tar sed cat grep sort tr
 	chroot blkid fdisk parted lsblk curl xz tee
 	mkfs.vfat mkfs.xfs mkfs.ntfs mkfs.jfs mkfs.btrfs mkfs.f2fs mkfs.nilfs2
@@ -111,6 +111,10 @@ declare LAUTO=true
 declare LMKPARTED=false
 declare LMKPARTED_DEVICE=''
 declare LMKPARTED_SIG=''
+# Disco em que o usuário respondeu "Usar" na tela de usar ou particionar, e a
+# assinatura dele naquela hora: se o disco não mudou, não pergunta de novo.
+declare LUSAR_DEVICE=''
+declare LUSAR_SIG=''
 declare -gA AmntpointAuto=()
 declare LUPDATELOCAL=false
 declare LHAS_INTERNET=false
@@ -978,6 +982,8 @@ sh_touchConf() {
 		declare -p LMKPARTED
 		declare -p LMKPARTED_DEVICE
 		declare -p LMKPARTED_SIG
+		declare -p LUSAR_DEVICE
+		declare -p LUSAR_SIG
 		declare -p LFSREVISED
 		declare -p LVM
 		declare -p LFDE
@@ -5258,6 +5264,9 @@ sh_getNvme() {
 		case "$name" in
 		zram*) echo 'p' ;;
 		nbd*) echo 'p' ;;
+		# Regra do kernel: nome terminado em dígito leva 'p' antes do número
+		# da partição (mmcblk0p1, md0p1); senão, não (sda1, vda1).
+		*[0-9]) echo 'p' ;;
 		*) echo '' ;;
 		esac
 		;;
@@ -5442,7 +5451,11 @@ $(printf "%${nlen}s$sep%-4s$sep%-6s$sep%6s$sep%-6s$sep%-15s$sep%-30s" "DEVICE" "
 
 			# Disco já tem partições e não foi particionado pelo automático nesta
 			# sessão: mostra o que existe e pergunta se usa ou particiona agora.
-			elif [[ "$LMKPARTED_DEVICE" != "$sd" ]] && sh_disco_com_particoes "$sd"; then
+			# Também não pergunta se ele já respondeu "Usar" para este disco e o
+			# disco não mudou desde então (vale entre execuções, via conf).
+			elif [[ "$LMKPARTED_DEVICE" != "$sd" ]] &&
+				! [[ "$LUSAR_DEVICE" == "$sd" && "$LUSAR_SIG" == "$(sh_disk_assinatura "$sd")" ]] &&
+				sh_disco_com_particoes "$sd"; then
 				sh_checkdisk "${AConfDisk[_DEVICE]}"
 				sh_menuUtilDisk
 				set_disk_choosed
@@ -8550,26 +8563,50 @@ sh_disco_com_particoes() {
 	local cparticionar="$(gettext 'Particionar')"
 	local cdefault
 	local opc
+	local pttype
+	local ctab
+	local cfdisk
 
+	# blkid -p lê o disco direto; o lsblk usa o banco do udev, que pode
+	# estar desatualizado logo após um particionamento externo.
+	pttype="$(blkid -p -s PTTYPE -o value "$disk" 2>/dev/null)"
+	[[ -z "$pttype" ]] && pttype="$(lsblk -dno PTTYPE "$disk" 2>/dev/null)"
+	case "$pttype" in
+	gpt) ctab='GPT' ;;
+	dos) ctab='MBR' ;;
+	*) ctab="$(gettext 'desconhecida')" ;;
+	esac
+
+	# Tabela de partições do fdisk: é o 2º bloco da saída (o 1º é o cabeçalho
+	# do disco). Pegar por bloco funciona em qualquer idioma.
+	cfdisk="$(fdisk -l "$disk" 2>/dev/null | awk 'BEGIN{RS=""} NR==2')"
+
+	# sh_lista_particoes continua sendo chamada: é ela que detecta o Windows.
 	cpartes="$(sh_lista_particoes "$disk")" && lwin=true
+	[[ -n "$cfdisk" ]] && cpartes="${cfdisk//$'\n'/\\n}\\n"
 	$lwin && cdefault="$cusar" || cdefault="$cparticionar"
 
 	opc=$(${DIALOG} \
 		--backtitle "$ccabec" \
 		--colors \
+		--no-collapse \
 		--no-cancel \
 		--default-item "$cdefault" \
 		--ok-label "${cmsg_Aceitar}" \
 		--title "${cmsg_Disco}" \
-		--menu "\n$(gettext 'O disco') ${CYAN}${disk}${RST} (${MODEL_ORIGEM} · ${SIZE_ORIGEM}) $(gettext 'já possui partições:')\n\n\
+		--menu "$(gettext 'Disco:')  ${CYAN}${disk}${RST}\n$(gettext 'Modelo:') ${CYAN}${MODEL_ORIGEM} · ${SIZE_ORIGEM}${RST}\n$(gettext 'Tabela:') ${CYAN}${ctab}${RST}\n\n\
 ${cpartes}${cpartes:+\n}\
-$(gettext 'Você quer usar essas partições assim mesmo ou particionar o disco agora?')\n\
+$(gettext 'O Disco acima já possui partições. Você quer usar essas partições assim mesmo ou particionar o disco agora?')\n\
 $(gettext 'Se não tiver certeza, use o particionamento automático: ele apaga somente este disco e cria o layout ideal.')\n" \
 		0 0 2 \
 		"$cusar" "$(gettext 'Usar as partições atuais (definir no FileSystem)')" \
 		"$cparticionar" "$(gettext 'Abrir o particionamento (automático recomendado)')" \
 		2>&1 >/dev/tty)
 
+	if [[ "$opc" == "$cusar" ]]; then
+		LUSAR_DEVICE="$disk"
+		LUSAR_SIG="$(sh_disk_assinatura "$disk")"
+	fi
 	[[ "$opc" == "$cparticionar" ]]
 }
 
@@ -8820,9 +8857,13 @@ sh_choose_Partition() {
 	if ${LROOT_AVISO:-false} && [[ "$(sh_splitarray "${Amntpoint[$_ROOT_SUGERIDA]}" 1)" == "/" ]]; then
 		info "${cmsg_TitleFileSystem}" \
 			"\n$(gettext 'A partição') ${CYAN}${_ROOT_SUGERIDA}${RST} $(gettext 'foi sugerida como raiz') (/)," \
-			"$(gettext 'mas') ${YELLOW}$(gettext 'NÃO será formatada')${RST}: $(gettext 'ela foi criada fora do instalador e pode conter dados.')" \
+			"$(gettext 'mas') ${BOLD}${RED}$(gettext 'NÃO será formatada')${RST}: $(gettext 'ela foi criada fora do instalador e pode conter dados.')" \
 			"" \
-			"$(gettext 'Se quiser instalar do zero nela, selecione a partição na lista, vá em Mudar e responda Sim em formatar.')"
+			"${BOLD}$(gettext 'Para instalar do zero nela:')${RST}" \
+			"  ${BOLD}${GREEN}1.${RST} $(gettext 'selecione a partição na lista e escolha') ${YELLOW}$(gettext 'Mudar')${RST};" \
+			"  ${BOLD}${GREEN}2.${RST} $(gettext 'escolha o sistema de arquivos') (${YELLOW}ext4${RST} $(gettext 'é o recomendado'));" \
+			"  ${BOLD}${GREEN}3.${RST} $(gettext 'confirme o ponto de montagem') ${YELLOW}/${RST};" \
+			"  ${BOLD}${GREEN}4.${RST} $(gettext 'em') ${YELLOW}$(gettext 'Criar um novo sistema de arquivos')${RST}, $(gettext 'responda') ${YELLOW}$(gettext 'Sim')${RST}."
 		LROOT_AVISO=false
 	fi
 
