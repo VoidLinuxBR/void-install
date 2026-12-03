@@ -4,7 +4,7 @@
 #
 #  void-install
 #  Created: 2022/12/24
-#  Updated: ter 24 nov 2026 00:48:37 -04
+#  Updated: qui 03 dez 2026 15:22:04 -04
 #
 #  Copyright (c) 2022-2026, Vilmar Catafesta <vcatafesta@gmail.com>
 #  All rights reserved.
@@ -29,7 +29,15 @@
 #  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 #  THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ##############################################################################
-export LANGUAGE="${LANGUAGE:-pt_BR}"
+# Idioma do instalador: segue o locale da sessão (o live define o LANG pelo
+# idioma escolhido no boot). Sem locale definido (ou C/POSIX), usa pt_BR.
+_lang="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+_lang="${_lang%%.*}"
+case "$_lang" in
+'' | C | POSIX) _lang=pt_BR ;;
+esac
+export LANGUAGE="${LANGUAGE:-$_lang}"
+unset _lang
 export TEXTDOMAINDIR=/usr/share/locale
 export TEXTDOMAIN=void-install
 export VOIDBR_INSTALLER=true
@@ -52,7 +60,7 @@ shopt -s extglob
 
 #system
 readonly APP="${0##*/}"
-readonly _VERSION_='3.11.24-20261124'
+readonly _VERSION_='3.11.25-20261203'
 declare -g DEPENDENCIES=(dialog rsync awk tar sed cat grep sort tr
 	chroot blkid fdisk parted lsblk curl xz tee
 	mkfs.vfat mkfs.xfs mkfs.ntfs mkfs.jfs mkfs.btrfs mkfs.f2fs mkfs.nilfs2
