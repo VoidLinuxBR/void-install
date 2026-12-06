@@ -4,7 +4,7 @@
 #
 #  void-install
 #  Created: 2022/12/24
-#  Updated: qui 03 dez 2026 17:13:57 -04
+#  Updated: dom 06 dez 2026 07:04:44 -04
 #
 #  Copyright (c) 2022-2026, Vilmar Catafesta <vcatafesta@gmail.com>
 #  All rights reserved.
@@ -61,7 +61,7 @@ shopt -s extglob
 
 #system
 readonly APP="${0##*/}"
-readonly _VERSION_='3.11.26-20261203'
+readonly _VERSION_='3.11.27-20261206'
 declare -g DEPENDENCIES=(dialog rsync awk tar sed cat grep sort tr
 	chroot blkid fdisk parted lsblk curl xz tee
 	mkfs.vfat mkfs.xfs mkfs.ntfs mkfs.jfs mkfs.btrfs mkfs.f2fs mkfs.nilfs2
@@ -2657,8 +2657,13 @@ sh_update_rc_conf() {
       sed -i -e "s|#\?HARDWARECLOCK=.*|HARDWARECLOCK=${AConfLocale[_CLOCK]}|g" $cfile_rc
       sed -i -e "s|FONT=.*|FONT=${AConfLocale[_FONT]}|g" $cfile_rc
       sed -i -e "s|#\?FONT=.*|FONT=${AConfLocale[_FONT]}|g" $cfile_rc
-      sed -i -e "s|KEYMAP=.*|KEYMAP=${AConfLocale[_KEYMAP]}|g" $cfile_rc
-      sed -i -e "s|#\?KEYMAP=.*|KEYMAP=${AConfLocale[_KEYMAP]}|g" $cfile_rc
+      # KEYMAP + teclado gráfico (XKB_*) pelo voidbr-keyboard (voidbr-utils);
+      # sem ele, grava só o KEYMAP
+      if [[ -x /usr/local/bin/voidbr-keyboard ]]; then
+        /usr/local/bin/voidbr-keyboard --quiet --root "$dir_install" "${AConfLocale[_KEYMAP]}"
+      else
+        sed -i -e "s|#\?KEYMAP=.*|KEYMAP=${AConfLocale[_KEYMAP]}|g" $cfile_rc
+      fi
       sed -i -e "s|TIMEZONE=.*|TIMEZONE=${AConfLocale[_TIMEZONE]}|g" $cfile_rc
       sed -i -e "s|#\?TIMEZONE=.*|TIMEZONE=${AConfLocale[_TIMEZONE]}|g" $cfile_rc
     fi
@@ -2721,27 +2726,43 @@ sh_update_console() {
 }
 
 sh_update_Xkeymap() {
-	if [[ "${AConfLocale[_KEYMAP]}" != 'br-abnt2' ]]; then
-		return 0
+	# Teclado do X11 a partir do KEYMAP escolhido, convertido pelo voidbr-keyboard
+	# (voidbr-utils), para qualquer teclado da tabela de conversão. Teclado fora
+	# da tabela: não cria o arquivo. Sem o voidbr-keyboard (ISO antiga com o
+	# void-install atualizado), mantém o comportamento anterior: só br-abnt2.
+	local xkb_layout="" xkb_model="" xkb_variant="" xkb_options="" line
+	local xconf="$dir_install/etc/X11/xorg.conf.d/10-keyboard.conf"
+
+	if [[ -x /usr/local/bin/voidbr-keyboard ]]; then
+		while IFS= read -r line; do
+			case "$line" in
+			XKB_LAYOUT=*) xkb_layout="${line#XKB_LAYOUT=}" ;;
+			XKB_MODEL=*) xkb_model="${line#XKB_MODEL=}" ;;
+			XKB_VARIANT=*) xkb_variant="${line#XKB_VARIANT=}" ;;
+			XKB_OPTIONS=*) xkb_options="${line#XKB_OPTIONS=}" ;;
+			esac
+		done < <(/usr/local/bin/voidbr-keyboard --quiet --xkb "${AConfLocale[_KEYMAP]}" 2>/dev/null)
+		xkb_layout="${xkb_layout//\"/}"
+		xkb_model="${xkb_model//\"/}"
+		xkb_variant="${xkb_variant//\"/}"
+		xkb_options="${xkb_options//\"/}"
+	elif [[ "${AConfLocale[_KEYMAP]}" == 'br-abnt2' ]]; then
+		xkb_layout="br" xkb_model="pc105" xkb_variant="abnt2" xkb_options=""
 	fi
+	[[ -z "$xkb_layout" ]] && return 0
 
 	sh_info_msg "${cmsg_Ajustando} ${cmsg_Teclado,,} ${AConfLocale[_KEYMAP]} (X11)"
-	if [[ ! -d "$dir_install/etc/X11/xorg.conf.d" ]]; then
-		mkdir -p "$dir_install/etc/X11/xorg.conf.d"
-	fi
-
-	if [[ ! -e "$dir_install/etc/X11/xorg.conf.d/10-keyboard.conf" ]]; then
-		cat >"$dir_install/etc/X11/xorg.conf.d/10-keyboard.conf" <<EOF
+	mkdir -p "$dir_install/etc/X11/xorg.conf.d"
+	cat >"$xconf" <<EOF
 Section "InputClass"
-   Identifier "Keyboard Br Abnt2"
+   Identifier "Keyboard ${AConfLocale[_KEYMAP]}"
    MatchIsKeyboard "on"
-   Option "XkbModel" "pc105"
-   Option "XkbLayout" "br"
-   Option "XkbVariant" "abnt2"
-   Option "XKbOptions" ""
+   Option "XkbModel" "${xkb_model}"
+   Option "XkbLayout" "${xkb_layout}"
+   Option "XkbVariant" "${xkb_variant}"
+   Option "XkbOptions" "${xkb_options}"
 EndSection
 EOF
-	fi
 }
 
 sh_check_util_fs() {
