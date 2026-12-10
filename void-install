@@ -4,7 +4,7 @@
 #
 #  void-install
 #  Created: 2022/12/24
-#  Updated: dom 06 dez 2026 07:04:44 -04
+#  Updated: qua 09 dez 2026 23:25:05 -04
 #
 #  Copyright (c) 2022-2026, Vilmar Catafesta <vcatafesta@gmail.com>
 #  All rights reserved.
@@ -61,7 +61,7 @@ shopt -s extglob
 
 #system
 readonly APP="${0##*/}"
-readonly _VERSION_='3.11.27-20261206'
+readonly _VERSION_='3.11.28-20261209'
 declare -g DEPENDENCIES=(dialog rsync awk tar sed cat grep sort tr
 	chroot blkid fdisk parted lsblk curl xz tee
 	mkfs.vfat mkfs.xfs mkfs.ntfs mkfs.jfs mkfs.btrfs mkfs.f2fs mkfs.nilfs2
@@ -2968,10 +2968,7 @@ sh_make_user() {
 	local user="${AsUser[cuser]}"
 
 	sh_cmd_job "$(gettext 'Removendo link do instalador')" "
-    rm -f $dir_install/etc/skel/'Área de trabalho'/void-install.desktop
-    rm -f $dir_install/etc/skel/Área\ de\ trabalho/void-install.desktop
-    rm -f $dir_install/etc/skel/'Área de trabalho'/voidbr-install.desktop
-    rm -f $dir_install/etc/skel/Área\ de\ trabalho/voidbr-install.desktop
+    find $dir_install/etc/skel -maxdepth 2 -type f \( -name void-install.desktop -o -name voidbr-install.desktop \) -delete
   " $err_not_fatal
 
 	# Fonte local: o rsync do squashfs trouxe o /etc/skel/.bash_profile do live,
@@ -3007,10 +3004,7 @@ sh_make_user() {
    " $err_not_fatal
 
 	sh_cmd_job "$(gettext 'Removendo link do instalador')" "
-    rm -f $dir_install/home/$user/'Área de trabalho'/void-install.desktop
-    rm -f $dir_install/home/$user/Área\ de\ trabalho/void-install.desktop
-    rm -f $dir_install/home/$user/'Área de trabalho'/voidbr-install.desktop
-    rm -f $dir_install/home/$user/Área\ de\ trabalho/voidbr-install.desktop
+    find $dir_install/home/$user -maxdepth 2 -type f \( -name void-install.desktop -o -name voidbr-install.desktop \) -delete
   " $err_not_fatal
 
 	local _desktop_files=(voidbr-install.desktop void-install.desktop weston.desktop labwc.desktop)
