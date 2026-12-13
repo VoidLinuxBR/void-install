@@ -4,7 +4,7 @@
 #
 #  void-install
 #  Created: 2022/12/24
-#  Updated: qua 09 dez 2026 23:25:05 -04
+#  Updated: dom 13 dez 2026 15:25:00 -04
 #
 #  Copyright (c) 2022-2026, Vilmar Catafesta <vcatafesta@gmail.com>
 #  All rights reserved.
@@ -61,7 +61,7 @@ shopt -s extglob
 
 #system
 readonly APP="${0##*/}"
-readonly _VERSION_='3.11.28-20261209'
+readonly _VERSION_='3.11.29-20261213'
 declare -g DEPENDENCIES=(dialog rsync awk tar sed cat grep sort tr
 	chroot blkid fdisk parted lsblk curl xz tee
 	mkfs.vfat mkfs.xfs mkfs.ntfs mkfs.jfs mkfs.btrfs mkfs.f2fs mkfs.nilfs2
@@ -6049,6 +6049,7 @@ sh_choose_wm() {
 		_WM="$_realwm"
 		LONLY_TTY=false
 		AConfAudio[_AUDIOSERVER]="Pipewire"
+		# gerenciador de login: sddm em todos os sabores; umbriel e cosmic usam greetd
 		case "$_realwm" in
 		umbriel)
 			_DISPLAYMANAGER="greetd"
@@ -6086,43 +6087,43 @@ sh_choose_wm() {
 			LMETA=true
 			;;
 		xfce)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=true
 			;;
 		i3)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=true
 			;;
 		fluxbox)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=true
 			;;
 		bspwm)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=true
 			;;
 		lxde)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=true
 			;;
 		plasma)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=true
 			;;
 		enlightenment)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=true
 			;;
 		mate)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=true
 			;;
 		cinnamon)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=true
 			;;
 		*)
-			_DISPLAYMANAGER="lightdm"
+			_DISPLAYMANAGER="sddm"
 			LMETA=false
 			;;
 		esac
@@ -6756,7 +6757,8 @@ sh_choose_dm() {
 	LDM=true
 	_DISPLAYMANAGER="$dm"
 
-	if $LHYPRLAND || $LSWAY || $LMANGO || $LRIVER || $LGNOME; then
+	# sddm em todos os sabores, menos umbriel e cosmic (greetd, logo abaixo)
+	if ! $LUMBRIEL && ! $LCOSMIC; then
 		if [[ "$dm" != "None" && "$dm" != "sddm" ]]; then
 			if conf "=== ${cmsg_Dm^^} ===" \
 				"\n${BOLD}${CYAN}$(gettext "É aconselhável escolhar sddm para compatibilidade")" \
