@@ -6230,7 +6230,7 @@ sh_choose_custom_packages() {
 		sh_custom_add 'microsoft-edge-stable-bin' "$(gettext 'Navegador da Microsoft, de visual simples, mais rápido e seguro')"
 		sh_custom_add 'opera' "$(gettext 'Navegador rápido, seguro e fácil de usar')"
 		sh_custom_add 'qutebrowser' "$(gettext 'Navegador focado no teclado, com interface mínima')"
-		sh_custom_add 'vivaldi' "$(gettext 'Navegador avançado, feito para usuários exigentes')"
+		sh_custom_add 'vivaldi-bin' "$(gettext 'An advanced browser made with the power user in mind (binary release)')"
 	fi
 
 	topico="$(gettext 'Escritório')"
