@@ -4,7 +4,7 @@
 #
 #  void-install
 #  Created: 2022/12/24
-#  Updated: ter 29 dez 2026 17:52:00 -04
+#  Updated: qua 30 dez 2026 07:42:16 -04
 #
 #  Copyright (c) 2022-2026, Vilmar Catafesta <vcatafesta@gmail.com>
 #  All rights reserved.
@@ -61,7 +61,7 @@ shopt -s extglob
 
 #system
 readonly APP="${0##*/}"
-readonly _VERSION_='3.12.29-20261229'
+readonly _VERSION_='3.12.30-20261230'
 declare -g DEPENDENCIES=(dialog rsync awk tar sed cat grep sort tr
 	chroot blkid fdisk parted lsblk curl xz tee
 	mkfs.vfat mkfs.xfs mkfs.ntfs mkfs.jfs mkfs.btrfs mkfs.f2fs mkfs.nilfs2
@@ -2645,6 +2645,53 @@ sh_update_repository_main() {
 }
 
 sh_update_rc_conf() {
+	local cfile_rc="$dir_install/etc/rc.conf"
+	local cpath_font="$dir_install/usr/share/kbd/consolefonts"
+
+	sh_cmd_job "${cmsg_Ajustando} rc.conf" '
+    if [[ ! -e $cfile_rc ]]; then
+      touch $cfile_rc
+    fi
+    if [[ -e $cfile_rc ]]; then
+      sed -i -e "s|HOSTNAME=.*|HOSTNAME=${AsUser[chostname]}|g" $cfile_rc
+      sed -i -e "s|#\?HOSTNAME=.*|HOSTNAME=${AsUser[chostname]}|g" $cfile_rc
+      sed -i -e "s|HARDWARECLOCK=.*|HARDWARECLOCK=${AConfLocale[_CLOCK]}|g" $cfile_rc
+      sed -i -e "s|#\?HARDWARECLOCK=.*|HARDWARECLOCK=${AConfLocale[_CLOCK]}|g" $cfile_rc
+      sed -i -e "s|FONT=.*|FONT=${AConfLocale[_FONT]}|g" $cfile_rc
+      sed -i -e "s|#\?FONT=.*|FONT=${AConfLocale[_FONT]}|g" $cfile_rc
+      # KEYMAP + teclado gráfico (XKB_*) pelo voidbr-keyboard (voidbr-utils);
+      # sem ele, grava só o KEYMAP
+      if [[ -x /usr/local/bin/voidbr-keyboard ]]; then
+        /usr/local/bin/voidbr-keyboard --quiet --root "$dir_install" "${AConfLocale[_KEYMAP]}"
+      else
+        sed -i -e "s|#\?KEYMAP=.*|KEYMAP=${AConfLocale[_KEYMAP]}|g" $cfile_rc
+      fi
+      sed -i -e "s|TIMEZONE=.*|TIMEZONE=${AConfLocale[_TIMEZONE]}|g" $cfile_rc
+      sed -i -e "s|#\?TIMEZONE=.*|TIMEZONE=${AConfLocale[_TIMEZONE]}|g" $cfile_rc
+    fi
+  ' $err_not_fatal
+
+	# O dracut (módulo i18n) lê o teclado só do /etc/vconsole.conf, não do
+	# rc.conf. Sem ele, o initramfs fica em teclado US e a senha do LUKS
+	# pedida no boot (Limine) não confere em quem usa ç, /, ;, ? etc.
+	# O runit ignora esse arquivo; o xbps-reconfigure do fim regenera o
+	# initramfs já com o teclado certo.
+	sh_cmd_job "${cmsg_Ajustando} vconsole.conf" '
+    if [[ -n "${AConfLocale[_KEYMAP]}" ]]; then
+      printf "KEYMAP=%s\n" "${AConfLocale[_KEYMAP]}" >"$dir_install/etc/vconsole.conf"
+    fi
+  ' $err_not_fatal
+
+	sh_cmd_job "${cmsg_Ajustando} fonts" '
+    cp -f $cpath_font/Uni3-TerminusBold32x16.psf.gz $cpath_font/default8x16.psfu.gz
+  ' $err_not_fatal
+
+	sh_chroot_job "${cmsg_Ajustando} timezone pass2" "
+    ln -sf /usr/share/zoneinfo/${AConfLocale[_TIMEZONE]} /etc/localtime
+  " $err_not_fatal
+}
+
+sh_update_rc_conf_OLD() {
 	local cfile_rc="$dir_install/etc/rc.conf"
 	local cpath_font="$dir_install/usr/share/kbd/consolefonts"
 
@@ -7085,6 +7132,29 @@ sh_checkInstall() {
 sh_confLuksBoot() {
 	local usekeyfile="${1:-true}"
 	local xuuidfde
+	local cpass
+
+	# Senha entre aspas simples (cada ' vira '\''), pra chegar inteira ao
+	# cryptsetup dentro do sh -c do chroot, mesmo com espaço, $, ;, %, \ ou '.
+	cpass=$(printf '%s' "${AConfFde[passphrase]}" | sed "s/'/'\\\\''/g")
+
+	xuuidfde=$(blkid -o value -s UUID "${AConfFde[partition]}")
+	AConfFde[uuid]="$xuuidfde"
+
+	if [[ "$usekeyfile" == "true" ]]; then
+		sh_chroot_job "$(gettext 'Criando chave aleatória')" "dd bs=1 count=64 if=/dev/urandom of=/boot/volume.key"
+		sh_chroot_job "$(gettext 'Adicionando a chave ao volume criptografado')" "printf '%s' '${cpass}' | cryptsetup luksAddKey '${AConfFde[partition]}' /boot/volume.key --key-file=-"
+		sh_chroot_job "$(gettext 'Alterando permissões para proteger a chave')" "chmod 000 /boot/volume.key; chmod -R g-rwx,o-rwx /boot"
+		echo "${AConfFde[vg]}	UUID=$xuuidfde	/boot/volume.key	luks" >>"$dir_install/etc/crypttab"
+		echo 'install_items+=" /boot/volume.key /etc/crypttab "' >>"$dir_install/etc/dracut.conf.d/10-crypt.conf"
+	else
+		echo "${AConfFde[vg]}	UUID=$xuuidfde	none	luks" >>"$dir_install/etc/crypttab"
+	fi
+}
+
+sh_confLuksBoot_OLD() {
+	local usekeyfile="${1:-true}"
+	local xuuidfde
 
 	xuuidfde=$(blkid -o value -s UUID "${AConfFde[partition]}")
 	AConfFde[uuid]="$xuuidfde"
@@ -9822,6 +9892,14 @@ $(sh_splitarray "${AARRAY_DSK_DEVICES[${AConfDisk[_BOOTLOADER]}]}" "$DSK_SERIAL"
 		idx_lvhome=$idx
 		((idx++, nextrow++))
 
+		# Aviso sobre a senha, só na tela do FDE (LUKS)
+		local cinfo_fde=""
+		if [[ "$menu" = "Fde" ]]; then
+			cinfo_fde="\n\n\Zb\Z3$(gettext 'Senha do disco')\Zn: $(gettext 'será pedida em todo boot e não pode ser recuperada se for esquecida.')"
+			cinfo_fde+="\n\Zb\Z1GRUB\Zn: $(gettext 'no boot a senha é digitada com teclado americano (US). Use só letras sem acento, números e espaço; evite ç, acentos e símbolos como / ; : ? [ ] e aspas.')"
+			cinfo_fde+="\n\Zb\Z2Limine\Zn: $(gettext 'a senha é digitada com o teclado escolhido na instalação.')"
+		fi
+
 		FdeText=$(${DIALOG} \
 			--title "=== $ctitlemenu ===" \
 			--colors \
@@ -9831,7 +9909,7 @@ $(sh_splitarray "${AARRAY_DSK_DEVICES[${AConfDisk[_BOOTLOADER]}]}" "$DSK_SERIAL"
 			--extra-label "$(gettext 'Reset')" \
 			--backtitle "$ccabec" \
 			--insecure "$@" \
-			--mixedform "${cmsg_MENU}\n\n$(gettext "O tamanho das partições é uma questão de preferência pessoal.")" \
+			--mixedform "${cmsg_MENU}\n\n$(gettext "O tamanho das partições é uma questão de preferência pessoal.")${cinfo_fde}" \
 			0 0 0 \
 			"${formargs[@]}" \
 			2>&1 1>&3)
@@ -10173,6 +10251,28 @@ $(sh_splitarray "${AARRAY_DSK_DEVICES[${AConfDisk[_BOOTLOADER]}]}" "$DSK_SERIAL"
 }
 
 sh_make_fsFde() {
+	local i
+	local format
+	local fstype
+	local _part
+	local label
+
+	# Cobre o caso de reaproveitar uma tabela de partições de um teste
+	# anterior sem reparticionar (sh_close_stale_crypto só rodava ligada ao
+	# sh_mkparted) — sem isso, um LUKS/VG remanescente ainda ativo em cima
+	# dessa mesma partição faz o luksFormat falhar com "dispositivo em uso".
+	sh_close_stale_crypto "${AConfFde[partition]}"
+
+	sh_info_msg "$(gettext 'Formatando e criptografando a unidade') : ${AConfFde[partition]}"
+	printf '%s' "${AConfFde[passphrase]}" | cryptsetup luksFormat --type luks1 --batch-mode "${AConfFde[partition]}" --key-file=- -v 2>&1 | tee -i -a "$BOOTLOG" >"$LOGGER"
+	evaluate_retval "${PIPESTATUS[1]}"
+
+	sh_info_msg "Abrindo a unidade cryptografada: ${AConfFde[partition]}"
+	printf '%s' "${AConfFde[passphrase]}" | cryptsetup luksOpen "${AConfFde[partition]}" "${AConfFde[vg]}" --key-file=- -v 2>&1 | tee -i -a "$BOOTLOG" >"$LOGGER"
+	evaluate_retval "${PIPESTATUS[1]}"
+}
+
+sh_make_fsFde_OLD() {
 	local i
 	local format
 	local fstype
