@@ -4,7 +4,7 @@
 #
 #  void-install
 #  Created: 2022/12/24
-#  Updated: ter 29 dez 2026 17:52:00 -04
+#  Updated: qua 30 dez 2026 07:38:10 -04
 #
 #  Copyright (c) 2022-2026, Vilmar Catafesta <vcatafesta@gmail.com>
 #  All rights reserved.
@@ -61,7 +61,7 @@ shopt -s extglob
 
 #system
 readonly APP="${0##*/}"
-readonly _VERSION_='3.12.29-20261229'
+readonly _VERSION_='3.12.30-20261230'
 declare -g DEPENDENCIES=(dialog rsync awk tar sed cat grep sort tr
 	chroot blkid fdisk parted lsblk curl xz tee
 	mkfs.vfat mkfs.xfs mkfs.ntfs mkfs.jfs mkfs.btrfs mkfs.f2fs mkfs.nilfs2
@@ -7085,6 +7085,29 @@ sh_checkInstall() {
 sh_confLuksBoot() {
 	local usekeyfile="${1:-true}"
 	local xuuidfde
+	local cpass
+
+	# Senha entre aspas simples (cada ' vira '\''), pra chegar inteira ao
+	# cryptsetup dentro do sh -c do chroot, mesmo com espaço, $, ;, %, \ ou '.
+	cpass=$(printf '%s' "${AConfFde[passphrase]}" | sed "s/'/'\\\\''/g")
+
+	xuuidfde=$(blkid -o value -s UUID "${AConfFde[partition]}")
+	AConfFde[uuid]="$xuuidfde"
+
+	if [[ "$usekeyfile" == "true" ]]; then
+		sh_chroot_job "$(gettext 'Criando chave aleatória')" "dd bs=1 count=64 if=/dev/urandom of=/boot/volume.key"
+		sh_chroot_job "$(gettext 'Adicionando a chave ao volume criptografado')" "printf '%s' '${cpass}' | cryptsetup luksAddKey '${AConfFde[partition]}' /boot/volume.key --key-file=-"
+		sh_chroot_job "$(gettext 'Alterando permissões para proteger a chave')" "chmod 000 /boot/volume.key; chmod -R g-rwx,o-rwx /boot"
+		echo "${AConfFde[vg]}	UUID=$xuuidfde	/boot/volume.key	luks" >>"$dir_install/etc/crypttab"
+		echo 'install_items+=" /boot/volume.key /etc/crypttab "' >>"$dir_install/etc/dracut.conf.d/10-crypt.conf"
+	else
+		echo "${AConfFde[vg]}	UUID=$xuuidfde	none	luks" >>"$dir_install/etc/crypttab"
+	fi
+}
+
+sh_confLuksBoot_OLD() {
+	local usekeyfile="${1:-true}"
+	local xuuidfde
 
 	xuuidfde=$(blkid -o value -s UUID "${AConfFde[partition]}")
 	AConfFde[uuid]="$xuuidfde"
@@ -10173,6 +10196,28 @@ $(sh_splitarray "${AARRAY_DSK_DEVICES[${AConfDisk[_BOOTLOADER]}]}" "$DSK_SERIAL"
 }
 
 sh_make_fsFde() {
+	local i
+	local format
+	local fstype
+	local _part
+	local label
+
+	# Cobre o caso de reaproveitar uma tabela de partições de um teste
+	# anterior sem reparticionar (sh_close_stale_crypto só rodava ligada ao
+	# sh_mkparted) — sem isso, um LUKS/VG remanescente ainda ativo em cima
+	# dessa mesma partição faz o luksFormat falhar com "dispositivo em uso".
+	sh_close_stale_crypto "${AConfFde[partition]}"
+
+	sh_info_msg "$(gettext 'Formatando e criptografando a unidade') : ${AConfFde[partition]}"
+	printf '%s' "${AConfFde[passphrase]}" | cryptsetup luksFormat --type luks1 --batch-mode "${AConfFde[partition]}" --key-file=- -v 2>&1 | tee -i -a "$BOOTLOG" >"$LOGGER"
+	evaluate_retval "${PIPESTATUS[1]}"
+
+	sh_info_msg "Abrindo a unidade cryptografada: ${AConfFde[partition]}"
+	printf '%s' "${AConfFde[passphrase]}" | cryptsetup luksOpen "${AConfFde[partition]}" "${AConfFde[vg]}" --key-file=- -v 2>&1 | tee -i -a "$BOOTLOG" >"$LOGGER"
+	evaluate_retval "${PIPESTATUS[1]}"
+}
+
+sh_make_fsFde_OLD() {
 	local i
 	local format
 	local fstype
